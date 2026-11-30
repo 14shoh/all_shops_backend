@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { CacheModule } from '@nestjs/cache-manager';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import databaseConfig from './config/database.config';
@@ -33,6 +34,9 @@ import { CustomerDebt } from './customer-debts/entities/customer-debt.entity';
 import { SupplierDebt } from './supplier-debts/entities/supplier-debt.entity';
 import { Log } from './logs/entities/log.entity';
 import { Category } from './categories/entities/category.entity';
+import { DebtPayment } from './debt-payments/debt-payment.entity';
+import { ProductBatch } from './products/entities/product-batch.entity';
+import { SaleItemBatch } from './sales/entities/sale-item-batch.entity';
 
 @Module({
   imports: [
@@ -48,6 +52,9 @@ import { Category } from './categories/entities/category.entity';
       ttl: 60_000, // 60 секунд (увеличено для стабильности при больших объемах)
       max: 5000, // Увеличено с 1000 до 5000 для поддержки большего количества магазинов
     }),
+    // Ограничение частоты запросов. Применяется только там, где стоит ThrottlerGuard
+    // (вход и продление сессии), остальные запросы не ограничиваются.
+    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 120 }]),
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       useFactory: (configService: ConfigService) =>
@@ -68,6 +75,9 @@ import { Category } from './categories/entities/category.entity';
       SupplierDebt,
       Log,
       Category,
+      DebtPayment,
+      ProductBatch,
+      SaleItemBatch,
     ]),
     AuthModule,
     ShopsModule,

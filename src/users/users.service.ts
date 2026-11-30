@@ -103,7 +103,7 @@ export class UsersService {
 
     return this.userRepository.find({
       where,
-      relations: ['shop'],
+      relations: { shop: true },
       order: { createdAt: 'DESC' },
     });
   }
@@ -111,7 +111,7 @@ export class UsersService {
   async findByShop(shopId: number): Promise<User[]> {
     return this.userRepository.find({
       where: { shopId },
-      relations: ['shop'],
+      relations: { shop: true },
       order: { createdAt: 'DESC' },
     });
   }
@@ -119,7 +119,7 @@ export class UsersService {
   async findOne(id: number): Promise<User> {
     const user = await this.userRepository.findOne({
       where: { id },
-      relations: ['shop'],
+      relations: { shop: true },
     });
 
     if (!user) {

@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
@@ -13,6 +14,15 @@ import { FindProductsDto } from './dto/find-products.dto';
 import { Shop } from '../shops/entities/shop.entity';
 import { ShopSettings } from '../shop-settings/entities/shop-settings.entity';
 import { UserRole } from '../users/entities/user.entity';
+import { ReceiveStockDto } from './dto/receive-stock.dto';
+import { ProductBatch } from './entities/product-batch.entity';
+import { addBatch, reconcileBatches } from './batch-stock';
+import { toIsoDate } from './expiry.util';
+import { SupplierDebt } from '../supplier-debts/entities/supplier-debt.entity';
+import { LogsService } from '../logs/logs.service';
+import { assertShopAccess, round2 } from '../common/utils/shop-access';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import type { Cache } from 'cache-manager';
 
 @Injectable()
 export class ProductsService {
@@ -23,6 +33,8 @@ export class ProductsService {
     private shopRepository: Repository<Shop>,
     @InjectRepository(ShopSettings)
     private shopSettingsRepository: Repository<ShopSettings>,
+    private logsService: LogsService,
+    @Inject(CACHE_MANAGER) private cacheManager: Cache,
   ) {}
 
   async create(createProductDto: CreateProductDto, userId: number, userRole: UserRole, userShopId?: number): Promise<Product> {
@@ -36,7 +48,7 @@ export class ProductsService {
     }
 
     // Проверка прав доступа: продавцы могут добавлять товары только в свой магазин
-    if (userRole === UserRole.SELLER && userShopId !== createProductDto.shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== createProductDto.shopId) {
       throw new ForbiddenException('Нет доступа к добавлению товаров в этот магазин');
     }
 
@@ -93,12 +105,24 @@ export class ProductsService {
       throw new ConflictException('Для магазина одежды необходимо указать размер');
     }
 
-    if (shop.type === 'grocery' && shopSettings?.enableWeight && !createProductDto.weight) {
-      throw new ConflictException('Для продуктового магазина необходимо указать вес');
-    }
+    // Проверка веса для продуктовых магазинов убрана: weight = null означает
+    // штучный товар (хлеб, вода в бутылках), и такие товары раньше нельзя было добавить.
 
-    const product = this.productRepository.create(createProductDto);
-    return this.productRepository.save(product);
+    // Срок годности хранится не в товаре, а в его партии
+    const { expiresAt, ...data } = createProductDto;
+    return this.productRepository.manager.transaction(async (manager) => {
+      const product = await manager.save(manager.create(Product, data));
+      if (expiresAt && Number(data.quantity) > 0) {
+        await addBatch(manager, {
+          productId: product.id,
+          shopId: product.shopId,
+          quantity: Number(data.quantity),
+          expiresAt,
+          purchasePrice: Number(data.purchasePrice),
+        });
+      }
+      return product;
+    });
   }
 
   async findAll(
@@ -106,24 +130,14 @@ export class ProductsService {
     userRole: UserRole,
     userShopId?: number,
   ): Promise<{ data: Product[]; total: number; page: number; limit: number; totalPages: number }> {
-    console.log('🔍 Поиск товаров:', {
-      userRole,
-      userShopId,
-      queryShopId: findProductsDto.shopId,
-      page: findProductsDto.page,
-      limit: findProductsDto.limit,
-    });
-    
     const where: any = {};
 
     // Продавцы и владельцы видят только товары своего магазина
     if (userRole === UserRole.SELLER || userRole === UserRole.SHOP_OWNER) {
       if (!userShopId) {
-        console.error('❌ Магазин не назначен для пользователя');
         throw new ForbiddenException('Магазин не назначен');
       }
       where.shopId = userShopId;
-      console.log('✅ Фильтр по shopId:', userShopId);
     } else if (findProductsDto.shopId) {
       where.shopId = findProductsDto.shopId;
     }
@@ -148,32 +162,34 @@ export class ProductsService {
       );
     }
 
-    // Подсчет общего количества
-    const total = await queryBuilder.getCount();
+    // Подсчёт и выборка страницы идут параллельно
+    const [total, products] = await Promise.all([
+      queryBuilder.clone().getCount(),
+      queryBuilder
+        .orderBy('product.createdAt', 'DESC')
+        .addOrderBy('product.id', 'DESC')
+        .skip(skip)
+        .take(limit)
+        .getMany(),
+    ]);
 
-    // Получение данных с пагинацией
-    const products = await queryBuilder
-      .orderBy('product.createdAt', 'DESC')
-      .skip(skip)
-      .take(limit)
-      .getMany();
-    
-    console.log(`✅ Найдено товаров: ${products.length} из ${total} (страница ${page}, лимит ${limit})`);
+    // Ближайший срок годности по партиям с остатком — для пометок в списке
+    // и предупреждения при продаже просроченного товара
     if (products.length > 0) {
-      console.log('📦 Первый товар:', {
-        id: products[0].id,
-        name: products[0].name,
-        shopId: products[0].shopId,
-      });
-      console.log('📦 Последний товар:', {
-        id: products[products.length - 1].id,
-        name: products[products.length - 1].name,
-        shopId: products[products.length - 1].shopId,
-      });
-    } else {
-      console.log('⚠️ Товары не найдены! Проверьте фильтры:', where);
+      const rows = await this.productRepository.manager
+        .createQueryBuilder(ProductBatch, 'b')
+        .select('b.productId', 'productId')
+        .addSelect('MIN(b.expiresAt)', 'nearest')
+        .where('b.productId IN (:...ids)', { ids: products.map((p) => p.id) })
+        .andWhere('b.quantity > 0')
+        .andWhere('b.expiresAt IS NOT NULL')
+        .groupBy('b.productId')
+        .getRawMany<{ productId: number; nearest: string | Date }>();
+      const nearest = new Map(rows.map((r) => [Number(r.productId), toIsoDate(r.nearest)]));
+      for (const p of products) {
+        (p as Product & { nearestExpiresAt?: string | null }).nearestExpiresAt = nearest.get(p.id) ?? null;
+      }
     }
-    
     return {
       data: products,
       total,
@@ -190,7 +206,7 @@ export class ProductsService {
   ): Promise<Product> {
     const product = await this.productRepository.findOne({
       where: { id },
-      relations: ['shop'],
+      relations: { shop: true },
     });
 
     if (!product) {
@@ -199,7 +215,7 @@ export class ProductsService {
 
     // Проверка прав доступа
     if (
-      (userRole === UserRole.SELLER || userRole === UserRole.SHOP_OWNER) &&
+      userRole !== UserRole.ADMIN &&
       product.shopId !== userShopId
     ) {
       throw new ForbiddenException('Нет доступа к этому товару');
@@ -215,13 +231,13 @@ export class ProductsService {
     userShopId?: number,
   ): Promise<Product> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к товарам этого магазина');
     }
 
     const product = await this.productRepository.findOne({
       where: { barcode, shopId },
-      relations: ['shop'],
+      relations: { shop: true },
     });
 
     if (!product) {
@@ -240,13 +256,13 @@ export class ProductsService {
     userShopId?: number,
   ): Promise<Product[]> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к товарам этого магазина');
     }
 
     const products = await this.productRepository.find({
       where: { barcode, shopId },
-      relations: ['shop'],
+      relations: { shop: true },
       order: { size: 'ASC' },
     });
 
@@ -263,7 +279,7 @@ export class ProductsService {
 
     // Проверка прав доступа
     if (
-      (userRole === UserRole.SELLER || userRole === UserRole.SHOP_OWNER) &&
+      userRole !== UserRole.ADMIN &&
       product.shopId !== userShopId
     ) {
       throw new ForbiddenException('Нет доступа к редактированию этого товара');
@@ -286,7 +302,14 @@ export class ProductsService {
     }
 
     Object.assign(product, updateProductDto);
-    return this.productRepository.save(product);
+    return this.productRepository.manager.transaction(async (manager) => {
+      const saved = await manager.save(product);
+      if (updateProductDto.quantity !== undefined) {
+        // Остаток задан вручную — партии со сроками приводятся к нему
+        await reconcileBatches(manager, id, Number(saved.quantity));
+      }
+      return saved;
+    });
   }
 
   async updateQuantity(
@@ -299,14 +322,104 @@ export class ProductsService {
 
     // Проверка прав доступа
     if (
-      (userRole === UserRole.SELLER || userRole === UserRole.SHOP_OWNER) &&
+      userRole !== UserRole.ADMIN &&
       product.shopId !== userShopId
     ) {
       throw new ForbiddenException('Нет доступа к изменению количества этого товара');
     }
 
     product.quantity = quantity;
-    return this.productRepository.save(product);
+    return this.productRepository.manager.transaction(async (manager) => {
+      const saved = await manager.save(product);
+      await reconcileBatches(manager, id, Number(quantity));
+      return saved;
+    });
+  }
+
+  /**
+   * Приёмка товара: остаток увеличивается атомарно, при необходимости
+   * обновляется закупочная цена и записывается долг поставщику.
+   * Раньше остаток меняли вручную, и приход нигде не фиксировался.
+   */
+  async receive(
+    id: number,
+    dto: ReceiveStockDto,
+    userId: number,
+    userRole: UserRole,
+    userShopId?: number,
+  ) {
+    const result = await this.productRepository.manager.transaction(async (manager) => {
+      const product = await manager
+        .getRepository(Product)
+        .createQueryBuilder('product')
+        .setLock('pessimistic_write')
+        .where('product.id = :id', { id })
+        .getOne();
+
+      if (!product) {
+        throw new NotFoundException(`Товар с ID ${id} не найден`);
+      }
+      assertShopAccess(userRole, userShopId, product.shopId, 'Нет доступа к этому товару');
+
+      const quantity = Number(dto.quantity);
+      const price = dto.purchasePrice != null ? Number(dto.purchasePrice) : Number(product.purchasePrice);
+      const cost = round2(quantity * price);
+      const paidNow = round2(Math.min(Number(dto.paidNow ?? cost), cost));
+
+      await manager.increment(Product, { id }, 'quantity', quantity);
+      if (dto.purchasePrice != null) {
+        await manager.update(Product, { id }, { purchasePrice: price });
+      }
+      if (dto.expiresAt) {
+        // Каждая поставка со сроком — отдельная партия: свежие не смешиваются со старыми
+        await addBatch(manager, { productId: id, shopId: product.shopId, quantity, expiresAt: dto.expiresAt, purchasePrice: price });
+      }
+
+      let supplierDebt: SupplierDebt | null = null;
+      const supplierName = dto.supplierName?.trim();
+      if (supplierName && cost - paidNow > 0.001) {
+        supplierDebt = await manager.save(
+          manager.create(SupplierDebt, {
+            supplierName,
+            totalDebt: cost,
+            paidAmount: paidNow,
+            remainingAmount: round2(cost - paidNow),
+            shopId: product.shopId,
+            userId,
+          }),
+        );
+      }
+
+      const updated = await manager.findOneOrFail(Product, { where: { id } });
+      return { product: updated, cost, supplierDebt, supplierName };
+    });
+
+    if (result.supplierDebt) {
+      // Сбрасываем закешированный список и итоги долгов поставщикам
+      await this.cacheManager.del(`supplier_debts_shop_${result.product.shopId}`);
+      await this.cacheManager.del(`supplier_debts_summary_shop_${result.product.shopId}`);
+    }
+
+    this.logsService
+      .log(
+        userId,
+        'product_receive',
+        `Приход «${result.product.name}»: +${dto.quantity} на ${result.cost}` +
+          (result.supplierName ? ` от «${result.supplierName}»` : ''),
+      )
+      .catch(() => {});
+
+    return {
+      product: result.product,
+      cost: result.cost,
+      supplierDebt: result.supplierDebt
+        ? {
+            id: result.supplierDebt.id,
+            supplierName: result.supplierDebt.supplierName,
+            remainingAmount: result.supplierDebt.remainingAmount,
+          }
+        : null,
+    };
   }
 
   async remove(
@@ -318,7 +431,7 @@ export class ProductsService {
 
     // Проверка прав доступа
     if (
-      (userRole === UserRole.SELLER || userRole === UserRole.SHOP_OWNER) &&
+      userRole !== UserRole.ADMIN &&
       product.shopId !== userShopId
     ) {
       throw new ForbiddenException('Нет доступа к удалению этого товара');
@@ -329,21 +442,21 @@ export class ProductsService {
 
   async getCategories(shopId: number, userRole: UserRole, userShopId?: number): Promise<string[]> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к категориям этого магазина');
     }
 
-    const products = await this.productRepository.find({
-      where: { shopId },
-      select: ['category'],
-    });
+    // DISTINCT в базе вместо загрузки всех товаров магазина в память
+    const rows = await this.productRepository
+      .createQueryBuilder('product')
+      .select('DISTINCT product.category', 'category')
+      .where('product.shopId = :shopId', { shopId })
+      .andWhere('product.category IS NOT NULL')
+      .andWhere("product.category <> ''")
+      .orderBy('category', 'ASC')
+      .getRawMany<{ category: string }>();
 
-    const categories = products
-      .map((p) => p.category)
-      .filter((c) => c !== null && c !== undefined && c !== '')
-      .filter((value, index, self) => self.indexOf(value) === index);
-
-    return categories.sort();
+    return rows.map((r) => r.category);
   }
 
   async getLowStockProducts(
@@ -353,7 +466,7 @@ export class ProductsService {
     userShopId?: number,
   ): Promise<Product[]> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к товарам этого магазина');
     }
 
@@ -362,16 +475,14 @@ export class ProductsService {
         shopId,
         quantity: LessThan(threshold),
       },
-      relations: ['shop'],
+      relations: { shop: true },
       order: { quantity: 'ASC' },
     });
   }
 
   // Оптимизированная статистика для дашборда админ панели
   async getDashboardStats() {
-    const totalProducts = await this.productRepository.count({
-      where: { deletedAt: null as any },
-    });
+    const totalProducts = await this.productRepository.count();
     return { totalProducts };
   }
 }

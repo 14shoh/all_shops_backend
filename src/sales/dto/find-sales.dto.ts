@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 
 export class FindSalesDto {
   @IsOptional()
+  @Type(() => Number)
   @IsInt()
   shopId?: number;
 

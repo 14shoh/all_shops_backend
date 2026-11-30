@@ -8,6 +8,7 @@ import { AuthController } from './auth.controller';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { User } from '../users/entities/user.entity';
 import { LogsModule } from '../logs/logs.module';
+import { getJwtSecret } from '../config/jwt-secret';
 
 @Module({
   imports: [
@@ -19,7 +20,7 @@ import { LogsModule } from '../logs/logs.module';
       useFactory: (configService: ConfigService) => {
         const expiresIn = configService.get<string>('JWT_EXPIRES_IN') || '24h';
         return {
-          secret: configService.get<string>('JWT_SECRET') || 'your-secret-key-change-in-production',
+          secret: getJwtSecret(),
           signOptions: {
             expiresIn: expiresIn as any,
           },

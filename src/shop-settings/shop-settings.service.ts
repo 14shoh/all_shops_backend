@@ -21,7 +21,7 @@ export class ShopSettingsService {
   ): Promise<ShopSettings> {
     let settings = await this.shopSettingsRepository.findOne({
       where: { shopId },
-      relations: ['shop'],
+      relations: { shop: true },
     });
 
     // Если настройки не найдены, создаем их с дефолтными значениями
@@ -75,7 +75,7 @@ export class ShopSettingsService {
   async getPaymentAccount(shopId: number): Promise<{ paymentAccountNumber: string | null }> {
     let settings = await this.shopSettingsRepository.findOne({
       where: { shopId },
-      select: ['paymentAccountNumber'],
+      select: { paymentAccountNumber: true },
     });
 
     // Если настройки не найдены, создаем их с дефолтными значениями

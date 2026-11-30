@@ -14,6 +14,8 @@ import { CreateSupplierDebtDto } from './dto/create-supplier-debt.dto';
 import { UpdateSupplierDebtDto } from './dto/update-supplier-debt.dto';
 import { AddPaymentDto } from './dto/add-payment.dto';
 import { UserRole } from '../users/entities/user.entity';
+import { DebtPayment, DebtType, toPaymentView } from '../debt-payments/debt-payment.entity';
+import { round2 } from '../common/utils/shop-access';
 
 @Injectable()
 export class SupplierDebtsService {
@@ -31,16 +33,9 @@ export class SupplierDebtsService {
   ): Promise<SupplierDebt> {
     try {
       // Проверка прав доступа
-      if (userRole === UserRole.SELLER && userShopId !== createSupplierDebtDto.shopId) {
+      if (userRole !== UserRole.ADMIN && userShopId !== createSupplierDebtDto.shopId) {
         throw new ForbiddenException('Нет доступа к добавлению долгов для этого магазина');
       }
-
-      console.log('📝 Создание долга фирме:', {
-        supplierName: createSupplierDebtDto.supplierName,
-        totalDebt: createSupplierDebtDto.totalDebt,
-        shopId: createSupplierDebtDto.shopId,
-        userId,
-      });
 
       const paidAmount = createSupplierDebtDto.paidAmount || 0;
       const remainingAmount = Number(createSupplierDebtDto.totalDebt) - paidAmount;
@@ -53,15 +48,6 @@ export class SupplierDebtsService {
       });
 
       const saved = await this.supplierDebtRepository.save(supplierDebt);
-      console.log('✅ Долг фирме сохранен:', {
-        id: saved.id,
-        supplierName: saved.supplierName,
-        totalDebt: saved.totalDebt,
-        paidAmount: saved.paidAmount,
-        remainingAmount: saved.remainingAmount,
-        shopId: saved.shopId,
-        userId: saved.userId,
-      });
       
       // Инвалидируем кеш
       await this.cacheManager.del(`supplier_debts_shop_${createSupplierDebtDto.shopId}`);
@@ -80,7 +66,7 @@ export class SupplierDebtsService {
     userShopId?: number,
   ): Promise<SupplierDebt[]> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к долгам этого магазина');
     }
 
@@ -93,7 +79,7 @@ export class SupplierDebtsService {
 
     const debts = await this.supplierDebtRepository.find({
       where: { shopId },
-      relations: ['user', 'shop'],
+      relations: { user: true, shop: true },
       order: { createdAt: 'DESC' },
     });
 
@@ -110,7 +96,7 @@ export class SupplierDebtsService {
   ): Promise<SupplierDebt> {
     const supplierDebt = await this.supplierDebtRepository.findOne({
       where: { id },
-      relations: ['user', 'shop'],
+      relations: { user: true, shop: true },
     });
 
     if (!supplierDebt) {
@@ -118,7 +104,7 @@ export class SupplierDebtsService {
     }
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && supplierDebt.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && supplierDebt.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к этому долгу');
     }
 
@@ -134,7 +120,7 @@ export class SupplierDebtsService {
     const supplierDebt = await this.findOne(id, userRole, userShopId);
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && supplierDebt.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && supplierDebt.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к редактированию этого долга');
     }
 
@@ -161,31 +147,64 @@ export class SupplierDebtsService {
     addPaymentDto: AddPaymentDto,
     userRole: UserRole,
     userShopId?: number,
+    userId?: number,
   ): Promise<SupplierDebt> {
-    const supplierDebt = await this.findOne(id, userRole, userShopId);
+    // Блокировка строки долга + запись в историю в одной транзакции
+    const updated = await this.supplierDebtRepository.manager.transaction(async (manager) => {
+      const supplierDebt = await manager
+        .getRepository(SupplierDebt)
+        .createQueryBuilder('d')
+        .setLock('pessimistic_write')
+        .where('d.id = :id', { id })
+        .getOne();
 
-    // Проверка прав доступа
-    if (userRole === UserRole.SELLER && supplierDebt.shopId !== userShopId) {
-      throw new ForbiddenException('Нет доступа к добавлению платежа для этого долга');
-    }
+      if (!supplierDebt) {
+        throw new NotFoundException(`Долг фирме с ID ${id} не найден`);
+      }
+      if (userRole !== UserRole.ADMIN && supplierDebt.shopId !== userShopId) {
+        throw new ForbiddenException('Нет доступа к добавлению платежа для этого долга');
+      }
 
-    const newPaidAmount = Number(supplierDebt.paidAmount) + Number(addPaymentDto.amount);
-    const totalDebt = Number(supplierDebt.totalDebt);
+      const totalDebt = Number(supplierDebt.totalDebt);
+      const newPaidAmount = round2(Number(supplierDebt.paidAmount) + Number(addPaymentDto.amount));
 
-    if (newPaidAmount > totalDebt) {
-      throw new BadRequestException('Сумма платежа не может превышать общий долг');
-    }
+      if (newPaidAmount > totalDebt + 0.001) {
+        throw new BadRequestException('Сумма платежа не может превышать общий долг');
+      }
 
-    supplierDebt.paidAmount = newPaidAmount;
-    supplierDebt.remainingAmount = totalDebt - newPaidAmount;
+      supplierDebt.paidAmount = newPaidAmount;
+      supplierDebt.remainingAmount = round2(totalDebt - newPaidAmount);
+      const saved = await manager.save(supplierDebt);
 
-    const updated = await this.supplierDebtRepository.save(supplierDebt);
+      await manager.save(
+        manager.create(DebtPayment, {
+          debtType: DebtType.SUPPLIER,
+          debtId: supplierDebt.id,
+          shopId: supplierDebt.shopId,
+          amount: round2(Number(addPaymentDto.amount)),
+          remainingAfter: supplierDebt.remainingAmount,
+          note: addPaymentDto.note?.trim() || null,
+          userId: userId ?? null,
+        }),
+      );
+      return saved;
+    });
 
-    // Инвалидируем кеш
-    await this.cacheManager.del(`supplier_debts_shop_${supplierDebt.shopId}`);
-    await this.cacheManager.del(`supplier_debts_summary_shop_${supplierDebt.shopId}`);
+    await this.cacheManager.del(`supplier_debts_shop_${updated.shopId}`);
+    await this.cacheManager.del(`supplier_debts_summary_shop_${updated.shopId}`);
 
     return updated;
+  }
+
+  /** История платежей по долгу, новые сверху. */
+  async getPayments(id: number, userRole: UserRole, userShopId?: number) {
+    await this.findOne(id, userRole, userShopId);
+    const payments = await this.supplierDebtRepository.manager.find(DebtPayment, {
+      where: { debtType: DebtType.SUPPLIER, debtId: id },
+      relations: { user: true },
+      order: { createdAt: 'DESC', id: 'DESC' },
+    });
+    return payments.map(toPaymentView);
   }
 
   async remove(
@@ -196,7 +215,7 @@ export class SupplierDebtsService {
     const supplierDebt = await this.findOne(id, userRole, userShopId);
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && supplierDebt.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && supplierDebt.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к удалению этого долга');
     }
 
@@ -217,7 +236,7 @@ export class SupplierDebtsService {
     totalRemaining: number;
   }> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к долгам этого магазина');
     }
 
@@ -232,19 +251,19 @@ export class SupplierDebtsService {
       return cached;
     }
 
-    const debts = await this.supplierDebtRepository.find({
-      where: { shopId },
-    });
+    const row = await this.supplierDebtRepository
+      .createQueryBuilder('d')
+      .select('COALESCE(SUM(d.totalDebt), 0)', 'totalDebt')
+      .addSelect('COALESCE(SUM(d.paidAmount), 0)', 'totalPaid')
+      .addSelect('COALESCE(SUM(d.remainingAmount), 0)', 'totalRemaining')
+      .where('d.shopId = :shopId', { shopId })
+      .getRawOne<{ totalDebt: string; totalPaid: string; totalRemaining: string }>();
 
-    const summary = debts.reduce(
-      (acc, debt) => {
-        acc.totalDebt += Number(debt.totalDebt);
-        acc.totalPaid += Number(debt.paidAmount);
-        acc.totalRemaining += Number(debt.remainingAmount);
-        return acc;
-      },
-      { totalDebt: 0, totalPaid: 0, totalRemaining: 0 },
-    );
+    const summary = {
+      totalDebt: Number(Number(row?.totalDebt ?? 0).toFixed(2)),
+      totalPaid: Number(Number(row?.totalPaid ?? 0).toFixed(2)),
+      totalRemaining: Number(Number(row?.totalRemaining ?? 0).toFixed(2)),
+    };
 
     // Кешируем на 60 секунд
     await this.cacheManager.set(cacheKey, summary, 60000);

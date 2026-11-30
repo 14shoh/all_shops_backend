@@ -11,6 +11,7 @@ export class FindProductsDto {
   search?: string; // Поиск по названию или штрихкоду
 
   @IsOptional()
+  @Type(() => Number)
   @IsInt()
   shopId?: number;
 

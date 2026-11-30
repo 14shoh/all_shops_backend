@@ -33,24 +33,18 @@ async function resetAndSeed() {
     // Отключаем проверку внешних ключей для безопасного удаления
     await queryRunner.query('SET FOREIGN_KEY_CHECKS = 0');
 
-    // Список таблиц в порядке удаления (сначала зависимые таблицы)
-    const tables = [
-      'sale_items',
-      'inventory_items',
-      'sales',
-      'expenses',
-      'inventories',
-      'customer_debts',
-      'supplier_debts',
-      'products',
-      'shop_settings',
-      'users',
-      'shops',
-    ];
+    // Все таблицы схемы, кроме журнала миграций: жёсткий список устаревал
+    // (debt_payments, product_batches и др. не чистились, и новые долги
+    // подхватывали чужую историю платежей)
+    const tables: string[] = (
+      await queryRunner.query(
+        "SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME NOT IN ('migrations', 'typeorm_metadata')",
+      )
+    ).map((r: { name: string }) => r.name);
 
     for (const table of tables) {
       try {
-        const result = await queryRunner.query(`DELETE FROM ${table}`);
+        const result: any = await queryRunner.query(`DELETE FROM \`${table}\``);
         console.log(`   ✓ Очищена таблица: ${table} (удалено записей: ${result.affectedRows || 0})`);
       } catch (error: any) {
         // Если таблица не существует, просто пропускаем
@@ -65,7 +59,7 @@ async function resetAndSeed() {
     // Сбрасываем AUTO_INCREMENT для всех таблиц
     for (const table of tables) {
       try {
-        await queryRunner.query(`ALTER TABLE ${table} AUTO_INCREMENT = 1`);
+        await queryRunner.query(`ALTER TABLE \`${table}\` AUTO_INCREMENT = 1`);
       } catch (error: any) {
         // Игнорируем ошибки, если таблица не существует
       }

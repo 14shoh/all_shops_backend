@@ -25,14 +25,13 @@ export class CategoriesService {
 
   async findAll(): Promise<Category[]> {
     return this.categoryRepository.find({
-      where: { deletedAt: undefined as any },
       order: { name: 'ASC' },
     });
   }
 
   async findOne(id: number): Promise<Category> {
     const category = await this.categoryRepository.findOne({
-      where: { id, deletedAt: undefined as any },
+      where: { id },
     });
     if (!category) throw new NotFoundException('Категория не найдена');
     return category;

@@ -1,4 +1,5 @@
 import {
+  IsDateString,
   IsString,
   IsNotEmpty,
   IsNumber,
@@ -6,6 +7,7 @@ import {
   Min,
   IsInt,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class CreateProductDto {
   @IsString()
@@ -20,11 +22,13 @@ export class CreateProductDto {
   @IsString()
   category?: string;
 
+  @Type(() => Number)
   @IsNumber()
   @Min(0)
   purchasePrice: number;
 
-  @IsInt()
+  @Type(() => Number)
+  @IsNumber()
   @Min(0)
   quantity: number;
 
@@ -40,4 +44,9 @@ export class CreateProductDto {
   @IsInt()
   @IsNotEmpty()
   shopId: number;
+
+  /** Годен до (YYYY-MM-DD). Если указан — остаток заводится отдельной партией со сроком */
+  @IsOptional()
+  @IsDateString()
+  expiresAt?: string;
 }

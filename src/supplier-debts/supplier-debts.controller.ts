@@ -9,9 +9,7 @@ import {
   UseGuards,
   ParseIntPipe,
   ForbiddenException,
-  UseInterceptors,
 } from '@nestjs/common';
-import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
 import { SupplierDebtsService } from './supplier-debts.service';
 import { CreateSupplierDebtDto } from './dto/create-supplier-debt.dto';
 import { UpdateSupplierDebtDto } from './dto/update-supplier-debt.dto';
@@ -32,21 +30,12 @@ export class SupplierDebtsController {
         throw new ForbiddenException('Магазин не назначен');
       }
       
-      console.log('📥 POST /supplier-debts:', {
-        dto: createSupplierDebtDto,
-        userId: user.id,
-        userShopId: user.shopId,
-        resolvedShopId: shopId,
-      });
-      
       const result = await this.supplierDebtsService.create(
         { ...createSupplierDebtDto, shopId },
         user.id,
         user.role,
         user.shopId,
       );
-      
-      console.log('✅ Результат создания:', result);
       return result;
     } catch (error: any) {
       console.error('❌ Ошибка в контроллере supplier-debts:', {
@@ -63,8 +52,6 @@ export class SupplierDebtsController {
   }
 
   @Get()
-  @UseInterceptors(CacheInterceptor)
-  @CacheTTL(60)
   findAll(@CurrentUser() user: any) {
     try {
       if (!user) {
@@ -76,12 +63,6 @@ export class SupplierDebtsController {
         throw new ForbiddenException('Магазин не назначен');
       }
       
-      console.log('📥 GET /supplier-debts:', {
-        userId: user.id,
-        shopId: shopId,
-        role: user.role,
-      });
-      
       return this.supplierDebtsService.findAll(shopId, user.role, user.shopId);
     } catch (error: any) {
       console.error('❌ Ошибка в GET /supplier-debts:', error);
@@ -90,8 +71,6 @@ export class SupplierDebtsController {
   }
 
   @Get('summary')
-  @UseInterceptors(CacheInterceptor)
-  @CacheTTL(60)
   getSummary(@CurrentUser() user?: any) {
     const shopId = user.shopId || user.shop?.id;
     if (!shopId) {
@@ -120,6 +99,11 @@ export class SupplierDebtsController {
     );
   }
 
+  @Get(':id/payments')
+  getPayments(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: any) {
+    return this.supplierDebtsService.getPayments(id, user.role, user.shopId);
+  }
+
   @Post(':id/payment')
   addPayment(
     @Param('id', ParseIntPipe) id: number,
@@ -131,6 +115,7 @@ export class SupplierDebtsController {
       addPaymentDto,
       user.role,
       user.shopId,
+      user.id,
     );
   }
 

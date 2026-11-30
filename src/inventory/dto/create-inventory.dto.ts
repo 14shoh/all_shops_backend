@@ -1,4 +1,4 @@
-import { IsInt, IsNotEmpty, IsOptional, IsString, IsArray, ValidateNested } from 'class-validator';
+﻿import { IsInt, IsNumber, ArrayMinSize, IsNotEmpty, IsOptional, IsString, IsArray, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class CreateInventoryItemDto {
@@ -6,11 +6,11 @@ export class CreateInventoryItemDto {
   @IsNotEmpty()
   productId: number;
 
-  @IsInt()
+  @IsNumber()
   @IsNotEmpty()
   expectedQuantity: number;
 
-  @IsInt()
+  @IsNumber()
   @IsNotEmpty()
   actualQuantity: number;
 }
@@ -25,6 +25,7 @@ export class CreateInventoryDto {
   notes?: string;
 
   @IsArray()
+  @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => CreateInventoryItemDto)
   items: CreateInventoryItemDto[];

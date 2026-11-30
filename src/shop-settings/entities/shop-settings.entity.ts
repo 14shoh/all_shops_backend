@@ -23,6 +23,14 @@ export class ShopSettings extends BaseEntity {
   @Column({ default: true })
   enableCategories: boolean;
 
+  /** Учёт сроков годности по партиям (аптеки, продукты) */
+  @Column({ default: false })
+  enableExpiry: boolean;
+
+  /** За сколько дней до окончания срока предупреждать */
+  @Column({ type: 'int', default: 30 })
+  expiryWarnDays: number;
+
   @Column({ type: 'varchar', length: 50, nullable: true })
   paymentAccountNumber: string | null; // Номер счета/телефона для QR оплаты
 

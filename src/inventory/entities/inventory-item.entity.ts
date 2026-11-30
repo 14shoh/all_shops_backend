@@ -1,5 +1,6 @@
 import { Entity, Column, ManyToOne, JoinColumn } from 'typeorm';
 import { BaseEntity } from '../../common/entities/base.entity';
+import { decimalTransformer } from '../../common/transformers/decimal.transformer';
 import { Inventory } from './inventory.entity';
 import { Product } from '../../products/entities/product.entity';
 
@@ -21,12 +22,12 @@ export class InventoryItem extends BaseEntity {
   @JoinColumn({ name: 'productId' })
   product: Product;
 
-  @Column({ type: 'int' })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: decimalTransformer })
   expectedQuantity: number;
 
-  @Column({ type: 'int' })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: decimalTransformer })
   actualQuantity: number;
 
-  @Column({ type: 'int' })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: decimalTransformer })
   difference: number;
 }

@@ -14,7 +14,11 @@ import {
 import { ProductsService } from './products.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
+import { UpdateQuantityDto } from './dto/update-quantity.dto';
 import { FindProductsDto } from './dto/find-products.dto';
+import { ReceiveStockDto } from './dto/receive-stock.dto';
+import { WriteOffDto } from './dto/write-off.dto';
+import { ExpiryService } from './expiry.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -24,7 +28,10 @@ import { UserRole } from '../users/entities/user.entity';
 @Controller('products')
 @UseGuards(JwtAuthGuard)
 export class ProductsController {
-  constructor(private readonly productsService: ProductsService) {}
+  constructor(
+    private readonly productsService: ProductsService,
+    private readonly expiryService: ExpiryService,
+  ) {}
 
   @Post()
   create(
@@ -44,13 +51,6 @@ export class ProductsController {
     @Query() query: FindProductsDto,
     @CurrentUser() user: any,
   ) {
-    console.log('📥 Запрос товаров от пользователя:', {
-      userId: user.id,
-      username: user.username,
-      role: user.role,
-      shopId: user.shopId,
-    });
-    
     return this.productsService.findAll(
       query,
       user.role,
@@ -125,6 +125,39 @@ export class ProductsController {
     );
   }
 
+  /**
+   * Сроки годности: просроченные партии и те, что истекают в ближайшие дни.
+   * Для магазинов без учёта сроков (обувь, одежда) — enabled: false.
+   */
+  @Get('expiring')
+  getExpiring(
+    @CurrentUser() user: any,
+    @Query('days') days?: string,
+    @Query('shopId') shopId?: string,
+  ) {
+    const targetShopId = user.role === UserRole.ADMIN && shopId ? Number(shopId) : user.shopId;
+    if (!targetShopId) {
+      throw new ForbiddenException('Магазин не назначен');
+    }
+    return this.expiryService.getExpiring(targetShopId, user.role, user.shopId, days ? Number(days) : undefined);
+  }
+
+  /** Списать партию (просрочка, брак) */
+  @Post('batches/:batchId/write-off')
+  writeOff(
+    @Param('batchId', ParseIntPipe) batchId: number,
+    @Body() dto: WriteOffDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.expiryService.writeOff(batchId, dto, user.id, user.role, user.shopId);
+  }
+
+  /** Партии товара со сроками */
+  @Get(':id/batches')
+  getBatches(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: any) {
+    return this.expiryService.getBatches(id, user.role, user.shopId);
+  }
+
   @Get(':id')
   findOne(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: any) {
     return this.productsService.findOne(id, user.role, user.shopId);
@@ -147,15 +180,25 @@ export class ProductsController {
   @Patch(':id/quantity')
   updateQuantity(
     @Param('id', ParseIntPipe) id: number,
-    @Body('quantity', ParseIntPipe) quantity: number,
+    @Body() dto: UpdateQuantityDto,
     @CurrentUser() user: any,
   ) {
     return this.productsService.updateQuantity(
       id,
-      quantity,
+      dto.quantity,
       user.role,
       user.shopId,
     );
+  }
+
+  /** Приход товара от поставщика */
+  @Post(':id/receive')
+  receive(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReceiveStockDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.productsService.receive(id, dto, user.id, user.role, user.shopId);
   }
 
   @Delete(':id')

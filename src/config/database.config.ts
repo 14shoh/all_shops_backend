@@ -17,6 +17,8 @@ export default registerAs(
     logging: process.env.NODE_ENV === 'development',
     migrations: [__dirname + '/../migrations/*{.ts,.js}'],
     migrationsRun: false,
+    // TypeORM 1.x по умолчанию падает на undefined в where; 0.3 такие поля пропускал
+    invalidWhereValuesBehavior: { undefined: 'ignore' },
     // MySQL connection pool (mysql2)
     // Для 100+ магазинов с 4000-8000 товаров и 100-400 продаж/день на магазин
     // Рекомендуется пул 50-100 соединений для пиковых нагрузок

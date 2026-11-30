@@ -1,5 +1,6 @@
 import { Entity, Column, ManyToOne, JoinColumn } from 'typeorm';
 import { BaseEntity } from '../../common/entities/base.entity';
+import { decimalTransformer } from '../../common/transformers/decimal.transformer';
 import { User } from '../../users/entities/user.entity';
 import { Shop } from '../../shops/entities/shop.entity';
 
@@ -11,13 +12,13 @@ export class CustomerDebt extends BaseEntity {
   @Column({ type: 'varchar', length: 50, nullable: true })
   phone: string;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2 })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: decimalTransformer })
   amount: number;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: decimalTransformer, default: 0 })
   paidAmount: number;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: decimalTransformer, default: 0 })
   remainingAmount: number;
 
   @Column({ type: 'text', nullable: true })

@@ -24,7 +24,7 @@ export class ExpensesService {
     userShopId?: number,
   ): Promise<Expense> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== createExpenseDto.shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== createExpenseDto.shopId) {
       throw new ForbiddenException('Нет доступа к добавлению расходов для этого магазина');
     }
 
@@ -44,7 +44,7 @@ export class ExpensesService {
     userShopId?: number,
   ): Promise<Expense[]> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к расходам этого магазина');
     }
 
@@ -58,7 +58,7 @@ export class ExpensesService {
 
     return this.expenseRepository.find({
       where,
-      relations: ['user', 'shop'],
+      relations: { user: true, shop: true },
       order: { createdAt: 'DESC' },
     });
   }
@@ -70,7 +70,7 @@ export class ExpensesService {
   ): Promise<Expense> {
     const expense = await this.expenseRepository.findOne({
       where: { id },
-      relations: ['user', 'shop'],
+      relations: { user: true, shop: true },
     });
 
     if (!expense) {
@@ -78,7 +78,7 @@ export class ExpensesService {
     }
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && expense.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && expense.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к этому расходу');
     }
 
@@ -94,7 +94,7 @@ export class ExpensesService {
     const expense = await this.findOne(id, userRole, userShopId);
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && expense.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && expense.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к редактированию этого расхода');
     }
 
@@ -110,7 +110,7 @@ export class ExpensesService {
     const expense = await this.findOne(id, userRole, userShopId);
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && expense.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && expense.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к удалению этого расхода');
     }
 
@@ -125,7 +125,7 @@ export class ExpensesService {
     userShopId?: number,
   ): Promise<number> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к расходам этого магазина');
     }
 
@@ -137,7 +137,7 @@ export class ExpensesService {
       where.createdAt = Between(startDate, new Date());
     }
 
-    const expenses = await this.expenseRepository.find({ where });
-    return expenses.reduce((sum, expense) => sum + Number(expense.amount), 0);
+    const total = await this.expenseRepository.sum('amount', where);
+    return Number(total ?? 0);
   }
 }

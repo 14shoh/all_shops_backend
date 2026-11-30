@@ -9,9 +9,7 @@ import {
   UseGuards,
   ParseIntPipe,
   ForbiddenException,
-  UseInterceptors,
 } from '@nestjs/common';
-import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
 import { CustomerDebtsService } from './customer-debts.service';
 import { CreateCustomerDebtDto } from './dto/create-customer-debt.dto';
 import { UpdateCustomerDebtDto } from './dto/update-customer-debt.dto';
@@ -32,21 +30,12 @@ export class CustomerDebtsController {
         throw new ForbiddenException('Магазин не назначен');
       }
       
-      console.log('📥 POST /customer-debts:', {
-        dto: createCustomerDebtDto,
-        userId: user.id,
-        userShopId: user.shopId,
-        resolvedShopId: shopId,
-      });
-      
       const result = await this.customerDebtsService.create(
         { ...createCustomerDebtDto, shopId },
         user.id,
         user.role,
         user.shopId,
       );
-      
-      console.log('✅ Результат создания:', result);
       return result;
     } catch (error: any) {
       console.error('❌ Ошибка в контроллере customer-debts:', {
@@ -63,8 +52,6 @@ export class CustomerDebtsController {
   }
 
   @Get()
-  @UseInterceptors(CacheInterceptor)
-  @CacheTTL(60)
   findAll(@CurrentUser() user: any) {
     try {
       if (!user) {
@@ -76,12 +63,6 @@ export class CustomerDebtsController {
         throw new ForbiddenException('Магазин не назначен');
       }
       
-      console.log('📥 GET /customer-debts:', {
-        userId: user.id,
-        shopId: shopId,
-        role: user.role,
-      });
-      
       return this.customerDebtsService.findAll(shopId, user.role, user.shopId);
     } catch (error: any) {
       console.error('❌ Ошибка в GET /customer-debts:', error);
@@ -90,8 +71,6 @@ export class CustomerDebtsController {
   }
 
   @Get('total')
-  @UseInterceptors(CacheInterceptor)
-  @CacheTTL(60)
   getTotalDebts(@CurrentUser() user?: any) {
     const shopId = user.shopId || user.shop?.id;
     if (!shopId) {
@@ -120,6 +99,11 @@ export class CustomerDebtsController {
     );
   }
 
+  @Get(':id/payments')
+  getPayments(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: any) {
+    return this.customerDebtsService.getPayments(id, user.role, user.shopId);
+  }
+
   @Post(':id/payment')
   addPayment(
     @Param('id', ParseIntPipe) id: number,
@@ -131,6 +115,8 @@ export class CustomerDebtsController {
       addPaymentDto.amount,
       user.role,
       user.shopId,
+      user.id,
+      addPaymentDto.note,
     );
   }
 

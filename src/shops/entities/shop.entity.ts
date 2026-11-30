@@ -8,6 +8,7 @@ export enum ShopType {
   CLOTHING = 'clothing',
   GROCERY = 'grocery',
   GENERAL = 'general',
+  PHARMACY = 'pharmacy',
 }
 
 @Entity('shops')

@@ -1,5 +1,6 @@
 import { Entity, Column, ManyToOne, OneToMany, JoinColumn } from 'typeorm';
 import { BaseEntity } from '../../common/entities/base.entity';
+import { decimalTransformer } from '../../common/transformers/decimal.transformer';
 import { Shop } from '../../shops/entities/shop.entity';
 import { SaleItem } from '../../sales/entities/sale-item.entity';
 
@@ -14,16 +15,16 @@ export class Product extends BaseEntity {
   @Column({ nullable: true })
   category: string;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2 })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: decimalTransformer })
   purchasePrice: number;
 
-  @Column({ type: 'int', default: 0 })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: decimalTransformer, default: 0 })
   quantity: number;
 
   @Column({ nullable: true })
   size: string; // Для одежды: S, M, L, XL и т.д.
 
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: decimalTransformer, nullable: true })
   weight: number; // Для продуктов: вес в кг
 
   @Column()

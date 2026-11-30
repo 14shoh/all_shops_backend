@@ -5,11 +5,12 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Inventory } from './entities/inventory.entity';
 import { InventoryItem } from './entities/inventory-item.entity';
 import { Product } from '../products/entities/product.entity';
 import { CreateInventoryDto } from './dto/create-inventory.dto';
+import { reconcileBatches } from '../products/batch-stock';
 import { UserRole } from '../users/entities/user.entity';
 
 @Injectable()
@@ -30,12 +31,36 @@ export class InventoryService {
     userShopId?: number,
   ): Promise<Inventory> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== createInventoryDto.shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== createInventoryDto.shopId) {
       throw new ForbiddenException('Нет доступа к инвентаризации этого магазина');
     }
 
     if (createInventoryDto.items.length === 0) {
       throw new BadRequestException('Инвентаризация должна содержать хотя бы один товар');
+    }
+
+    // Все товары проверяем одним запросом ДО записи: раньше на каждую позицию
+    // шёл отдельный SELECT (тысячи запросов), а при ошибке в середине
+    // в базе оставалась пустая «висящая» инвентаризация.
+    const productIds = [
+      ...new Set(createInventoryDto.items.map((i) => i.productId)),
+    ];
+    const products = await this.productRepository.find({
+      where: { id: In(productIds) },
+      select: { id: true, shopId: true },
+    });
+    const productsById = new Map(products.map((p) => [p.id, p]));
+
+    for (const itemDto of createInventoryDto.items) {
+      const product = productsById.get(itemDto.productId);
+      if (!product) {
+        throw new NotFoundException(`Товар с ID ${itemDto.productId} не найден`);
+      }
+      if (product.shopId !== createInventoryDto.shopId) {
+        throw new BadRequestException(
+          `Товар с ID ${itemDto.productId} не принадлежит этому магазину`,
+        );
+      }
     }
 
     // Создаем инвентаризацию
@@ -52,9 +77,7 @@ export class InventoryService {
     const items: InventoryItem[] = [];
 
     for (const itemDto of createInventoryDto.items) {
-      const product = await this.productRepository.findOne({
-        where: { id: itemDto.productId },
-      });
+      const product = productsById.get(itemDto.productId);
 
       if (!product) {
         throw new NotFoundException(`Товар с ID ${itemDto.productId} не найден`);
@@ -66,7 +89,9 @@ export class InventoryService {
         );
       }
 
-      const difference = itemDto.actualQuantity - itemDto.expectedQuantity;
+      const difference =
+
+        Math.round((itemDto.actualQuantity - itemDto.expectedQuantity) * 100) / 100;
 
       const item = this.inventoryItemRepository.create({
         inventoryId: savedInventory.id,
@@ -79,7 +104,7 @@ export class InventoryService {
       items.push(item);
     }
 
-    await this.inventoryItemRepository.save(items);
+    await this.inventoryItemRepository.save(items, { chunk: 500 });
 
     return this.findOne(savedInventory.id, userRole, userShopId);
   }
@@ -90,13 +115,13 @@ export class InventoryService {
     userShopId?: number,
   ): Promise<Inventory[]> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к инвентаризации этого магазина');
     }
 
     return this.inventoryRepository.find({
       where: { shopId },
-      relations: ['user', 'shop', 'items', 'items.product'],
+      relations: { user: true, shop: true, items: { product: true } },
       order: { createdAt: 'DESC' },
     });
   }
@@ -108,7 +133,7 @@ export class InventoryService {
   ): Promise<Inventory> {
     const inventory = await this.inventoryRepository.findOne({
       where: { id },
-      relations: ['user', 'shop', 'items', 'items.product'],
+      relations: { user: true, shop: true, items: { product: true } },
     });
 
     if (!inventory) {
@@ -116,7 +141,7 @@ export class InventoryService {
     }
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && inventory.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && inventory.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к этой инвентаризации');
     }
 
@@ -134,22 +159,29 @@ export class InventoryService {
       throw new BadRequestException('Инвентаризация уже завершена');
     }
 
-    // Обновляем количество товаров на основе фактического количества
-    for (const item of inventory.items) {
-      const product = await this.productRepository.findOne({
-        where: { id: item.productId },
-      });
-
-      if (product) {
-        product.quantity = item.actualQuantity;
-        await this.productRepository.save(product);
+    // Остатки обновляются в одной транзакции: либо все, либо ни один.
+    // Один UPDATE на позицию вместо пары SELECT + UPDATE.
+    const completedAt = new Date();
+    await this.inventoryRepository.manager.transaction(async (manager) => {
+      for (const item of inventory.items) {
+        await manager.update(
+          Product,
+          { id: item.productId },
+          { quantity: item.actualQuantity },
+        );
+        // Партии со сроками приводятся к фактическому остатку
+        await reconcileBatches(manager, item.productId, Number(item.actualQuantity));
       }
-    }
+      await manager.update(
+        Inventory,
+        { id: inventory.id },
+        { isCompleted: true, completedAt },
+      );
+    });
 
     inventory.isCompleted = true;
-    inventory.completedAt = new Date();
-
-    return this.inventoryRepository.save(inventory);
+    inventory.completedAt = completedAt;
+    return inventory;
   }
 
   async generateReport(
@@ -160,9 +192,9 @@ export class InventoryService {
     const inventory = await this.findOne(id, userRole, userShopId);
 
     const totalItems = inventory.items.length;
-    const itemsWithDifference = inventory.items.filter((item) => item.difference !== 0);
+    const itemsWithDifference = inventory.items.filter((item) => Number(item.difference) !== 0);
     const totalDifference = inventory.items.reduce(
-      (sum, item) => sum + item.difference,
+      (sum, item) => sum + Number(item.difference),
       0,
     );
 

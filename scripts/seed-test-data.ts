@@ -3,6 +3,8 @@ import * as bcrypt from 'bcrypt';
 import { User, UserRole } from '../src/users/entities/user.entity';
 import { Shop, ShopType } from '../src/shops/entities/shop.entity';
 import { ShopSettings } from '../src/shop-settings/entities/shop-settings.entity';
+import { Product } from '../src/products/entities/product.entity';
+import { ProductBatch } from '../src/products/entities/product-batch.entity';
 import { config } from 'dotenv';
 import { join } from 'path';
 
@@ -209,6 +211,93 @@ async function seed() {
       console.log('   Магазин:', generalShop.name);
     }
 
+    // Аптека: учёт сроков годности по партиям
+    let pharmacy = await shopRepository.findOne({ where: { name: 'Аптека «Шифо»' } });
+    if (!pharmacy) {
+      pharmacy = await shopRepository.save(
+        shopRepository.create({
+          name: 'Аптека «Шифо»',
+          type: ShopType.PHARMACY,
+          description: 'Аптека',
+          address: 'ул. Примерная, д. 4',
+          phone: '+992 90 000 00 04',
+          isActive: true,
+        }),
+      );
+      await shopSettingsRepository.save(
+        shopSettingsRepository.create({
+          shopId: pharmacy.id,
+          enableSizes: false,
+          enableWeight: false,
+          enableBarcode: true,
+          enableCategories: true,
+          enableExpiry: true,
+          expiryWarnDays: 30,
+        }),
+      );
+      await userRepository.save(
+        userRepository.create({
+          username: 'owner_pharmacy',
+          password: await bcrypt.hash('owner123', 10),
+          role: UserRole.SHOP_OWNER,
+          fullName: 'Владелец аптеки',
+          shopId: pharmacy.id,
+          isActive: true,
+        }),
+      );
+      await userRepository.save(
+        userRepository.create({
+          username: 'seller_pharmacy',
+          password: await bcrypt.hash('seller123', 10),
+          role: UserRole.SELLER,
+          fullName: 'Фармацевт',
+          shopId: pharmacy.id,
+          isActive: true,
+        }),
+      );
+
+      // Пример из жизни: две партии «Терафлю» с разными сроками
+      const day = (offset: number) => {
+        const d = new Date();
+        d.setDate(d.getDate() + offset);
+        // Локальная дата: toISOString() даёт UTC и ночью сдвигает срок на день назад
+        const pad = (n: number) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      };
+      const medicines: Array<{ name: string; barcode: string; price: number; batches: Array<[number, number]> }> = [
+        { name: 'Терафлю, порошок', barcode: '4600000000011', price: 35, batches: [[10, 1], [10, 400]] },
+        { name: 'Парацетамол 500 мг', barcode: '4600000000028', price: 8, batches: [[20, 12]] },
+        { name: 'Ношпа 40 мг', barcode: '4600000000035', price: 22, batches: [[5, -3], [15, 200]] },
+        { name: 'Витамин C', barcode: '4600000000042', price: 15, batches: [[30, 540]] },
+      ];
+      for (const m of medicines) {
+        const quantity = m.batches.reduce((s, [q]) => s + q, 0);
+        const product = await AppDataSource.getRepository(Product).save(
+          AppDataSource.getRepository(Product).create({
+            name: m.name,
+            barcode: m.barcode,
+            category: 'Лекарства',
+            purchasePrice: m.price,
+            quantity,
+            shopId: pharmacy.id,
+          }),
+        );
+        for (const [q, offset] of m.batches) {
+          await AppDataSource.getRepository(ProductBatch).save(
+            AppDataSource.getRepository(ProductBatch).create({
+              productId: product.id,
+              shopId: pharmacy.id,
+              quantity: q,
+              initialQuantity: q,
+              expiresAt: day(offset),
+              purchasePrice: m.price,
+            }),
+          );
+        }
+      }
+      console.log('✅ Аптека создана:', pharmacy.name);
+    }
+
     console.log('\n✅ Тестовые данные успешно созданы!');
     console.log('\n📋 Сводка учетных записей:');
     console.log('\n👤 Администратор:');
@@ -222,6 +311,9 @@ async function seed() {
     console.log('   Продавец: seller_grocery / seller123');
     console.log('\n🏪 Универсальный магазин:');
     console.log('   Продавец: seller_general / seller123');
+    console.log('\n💊 Аптека:');
+    console.log('   Владелец: owner_pharmacy / owner123');
+    console.log('   Продавец: seller_pharmacy / seller123');
 
     process.exit(0);
   } catch (error) {

@@ -4,7 +4,9 @@ import {
   IsNotEmpty,
   IsInt,
   IsNumber,
+  IsOptional,
   Min,
+  ArrayMinSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -13,14 +15,16 @@ export class CreateSaleItemDto {
   @IsNotEmpty()
   productId: number;
 
-  @IsInt()
-  @Min(1)
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.01)
   quantity: number;
 
   @IsNumber()
   @Min(0)
   salePrice: number;
 
+  @IsOptional()
   @IsNumber()
   @Min(0)
   totalPrice?: number; // клиент может отправить готовый totalPrice (для кг/л)
@@ -32,6 +36,7 @@ export class CreateSaleDto {
   shopId: number;
 
   @IsArray()
+  @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => CreateSaleItemDto)
   @IsNotEmpty()

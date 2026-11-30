@@ -34,7 +34,7 @@ export class WarehouseService {
     userShopId?: number,
   ) {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к складу этого магазина');
     }
 
@@ -102,7 +102,7 @@ export class WarehouseService {
     userShopId?: number,
   ) {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к товарам этого магазина');
     }
 
@@ -122,7 +122,7 @@ export class WarehouseService {
     userShopId?: number,
   ) {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к товарам этого магазина');
     }
 

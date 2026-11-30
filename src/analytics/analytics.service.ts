@@ -1,10 +1,6 @@
-import {
-  Injectable,
-  NotFoundException,
-  ForbiddenException,
-} from '@nestjs/common';
+import { Injectable, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Between } from 'typeorm';
+import { Repository } from 'typeorm';
 import { Sale } from '../sales/entities/sale.entity';
 import { SaleItem } from '../sales/entities/sale-item.entity';
 import { Expense } from '../expenses/entities/expense.entity';
@@ -34,7 +30,7 @@ export class AnalyticsService {
     userShopId?: number,
   ) {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к аналитике этого магазина');
     }
 
@@ -76,8 +72,10 @@ export class AnalyticsService {
     // Себестоимость: quantity в кг/л/шт, price за единицу
     const cogsAgg = await this.saleItemRepository
       .createQueryBuilder('saleItem')
-      .innerJoin('saleItem.sale', 'sale')
-      .innerJoin('saleItem.product', 'product')
+      .innerJoin('saleItem.sale', 'sale', 'sale.deletedAt IS NULL')
+      // Удалённый позже товар остаётся в статистике уже совершённых продаж
+      .withDeleted()
+      .innerJoin('saleItem.product', 'product', 'saleItem.deletedAt IS NULL')
       .select(
         'COALESCE(SUM(saleItem.quantity * product.purchasePrice), 0)',
         'costOfGoods',
@@ -133,14 +131,16 @@ export class AnalyticsService {
     userShopId?: number,
   ) {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к аналитике этого магазина');
     }
 
     const saleItems = await this.saleItemRepository
       .createQueryBuilder('saleItem')
-      .innerJoin('saleItem.sale', 'sale')
-      .innerJoin('saleItem.product', 'product')
+      .innerJoin('saleItem.sale', 'sale', 'sale.deletedAt IS NULL')
+      // Удалённый позже товар остаётся в статистике уже совершённых продаж
+      .withDeleted()
+      .innerJoin('saleItem.product', 'product', 'saleItem.deletedAt IS NULL')
       .where('sale.shopId = :shopId', { shopId })
       .select('product.id', 'productId')
       .addSelect('product.name', 'productName')
@@ -149,6 +149,8 @@ export class AnalyticsService {
       .addSelect('SUM(saleItem.totalPrice)', 'totalRevenue')
       .addSelect('COUNT(saleItem.id)', 'salesCount')
       .groupBy('product.id')
+      .addGroupBy('product.name')
+      .addGroupBy('product.barcode')
       .orderBy('totalQuantity', 'DESC')
       .limit(limit)
       .getRawMany();
@@ -157,7 +159,7 @@ export class AnalyticsService {
       productId: item.productId,
       productName: item.productName,
       barcode: item.barcode,
-      totalQuantity: parseInt(item.totalQuantity, 10),
+      totalQuantity: Number(parseFloat(item.totalQuantity).toFixed(2)),
       totalRevenue: Number(parseFloat(item.totalRevenue).toFixed(2)),
       salesCount: parseInt(item.salesCount, 10),
     }));
@@ -170,7 +172,7 @@ export class AnalyticsService {
     userShopId?: number,
   ) {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к аналитике этого магазина');
     }
 
@@ -221,9 +223,9 @@ export class AnalyticsService {
     return rows.map((p) => {
       const purchasePrice = Number(parseFloat(p.purchasePrice ?? '0').toFixed(2));
       const quantity = Number(p.quantity ?? 0);
-      const w = p.weight != null ? Number(p.weight) : null;
-      const isWeighed = w != null && (Math.abs(w - 1) < 0.1 || Math.abs(w - 2) < 0.1);
-      const displayQty = isWeighed ? quantity / 1000 : quantity;
+      // Остаток хранится прямо в кг/л/шт (раньше здесь делили на 1000,
+      // и стоимость весовых товаров занижалась в тысячу раз)
+      const displayQty = quantity;
       return {
         id: p.id,
         name: p.name,
@@ -245,36 +247,36 @@ export class AnalyticsService {
     userShopId?: number,
   ) {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к аналитике этого магазина');
-    }
-
-    const where: any = { shopId };
-
-    if (startDate && endDate) {
-      where.createdAt = Between(startDate, endDate);
-    } else if (startDate) {
-      where.createdAt = Between(startDate, new Date());
     }
 
     const start = startDate ?? new Date(0);
     const end = endDate ?? new Date();
 
     // Оптимизация: агрегаты считаем в MySQL (не тащим продажи и sale_items в Node.js)
-    const totals = await this.saleRepository
-      .createQueryBuilder('sale')
-      .leftJoin(SaleItem, 'saleItem', 'saleItem.saleId = sale.id AND saleItem.deletedAt IS NULL')
-      .select('COUNT(DISTINCT sale.id)', 'totalSales')
-      .addSelect('COALESCE(SUM(sale.totalAmount), 0)', 'totalRevenue')
-      .addSelect('COALESCE(SUM(saleItem.quantity), 0)', 'totalItems')
-      .where('sale.shopId = :shopId', { shopId })
-      .andWhere('sale.createdAt BETWEEN :start AND :end', { start, end })
-      .andWhere('sale.deletedAt IS NULL')
-      .getRawOne<{ totalSales: string; totalRevenue: string; totalItems: string }>();
+    // Выручку и число позиций считаем раздельно: при JOIN чека с его позициями
+    // сумма чека дублировалась на каждую позицию и выручка завышалась в разы.
+    const [totals, itemTotals] = await Promise.all([
+      this.saleRepository
+        .createQueryBuilder('sale')
+        .select('COUNT(sale.id)', 'totalSales')
+        .addSelect('COALESCE(SUM(sale.totalAmount), 0)', 'totalRevenue')
+        .where('sale.shopId = :shopId', { shopId })
+        .andWhere('sale.createdAt BETWEEN :start AND :end', { start, end })
+        .getRawOne<{ totalSales: string; totalRevenue: string }>(),
+      this.saleItemRepository
+        .createQueryBuilder('saleItem')
+        .innerJoin('saleItem.sale', 'sale')
+        .select('COALESCE(SUM(saleItem.quantity), 0)', 'totalItems')
+        .where('sale.shopId = :shopId', { shopId })
+        .andWhere('sale.createdAt BETWEEN :start AND :end', { start, end })
+        .getRawOne<{ totalItems: string }>(),
+    ]);
 
     const totalSales = parseInt(totals?.totalSales ?? '0', 10);
     const totalRevenue = Number(parseFloat(totals?.totalRevenue ?? '0').toFixed(2));
-    const totalItems = parseInt(totals?.totalItems ?? '0', 10);
+    const totalItems = Number(parseFloat(itemTotals?.totalItems ?? '0').toFixed(2));
 
     return {
       totalSales,
@@ -329,48 +331,53 @@ export class AnalyticsService {
 
   async getAdminShopsPerformance(period: 'week' | 'month' | 'year') {
     const { start, end } = this.getDateRange(period);
-    const shops = await this.shopRepository.find({
-      where: { deletedAt: undefined as any },
-      select: ['id', 'name'],
-    });
-    const result: { shopName: string; totalSales: number; revenue: number }[] = [];
-    for (const shop of shops) {
-      const agg = await this.saleRepository
-        .createQueryBuilder('sale')
-        .select('COUNT(sale.id)', 'totalSales')
-        .addSelect('COALESCE(SUM(sale.totalAmount), 0)', 'revenue')
-        .where('sale.shopId = :shopId', { shopId: shop.id })
-        .andWhere('sale.createdAt BETWEEN :start AND :end', { start, end })
-        .andWhere('sale.deletedAt IS NULL')
-        .getRawOne<{ totalSales: string; revenue: string }>();
-      result.push({
-        shopName: shop.name,
-        totalSales: parseInt(agg?.totalSales ?? '0', 10),
-        revenue: Number(parseFloat(agg?.revenue ?? '0').toFixed(2)),
-      });
-    }
-    return result.sort((a, b) => b.revenue - a.revenue);
+    // Один запрос с GROUP BY вместо отдельного запроса на каждый магазин (N+1)
+    const rows = await this.shopRepository
+      .createQueryBuilder('shop')
+      .leftJoin(
+        Sale,
+        'sale',
+        'sale.shopId = shop.id AND sale.deletedAt IS NULL AND sale.createdAt BETWEEN :start AND :end',
+        { start, end },
+      )
+      .select('shop.id', 'shopId')
+      .addSelect('shop.name', 'shopName')
+      .addSelect('COUNT(sale.id)', 'totalSales')
+      .addSelect('COALESCE(SUM(sale.totalAmount), 0)', 'revenue')
+      .groupBy('shop.id')
+      .addGroupBy('shop.name')
+      .orderBy('revenue', 'DESC')
+      .getRawMany<{ shopName: string; totalSales: string; revenue: string }>();
+
+    return rows.map((r) => ({
+      shopName: r.shopName,
+      totalSales: parseInt(r.totalSales ?? '0', 10),
+      revenue: Number(parseFloat(r.revenue ?? '0').toFixed(2)),
+    }));
   }
 
   async getAdminTopProducts(period: 'week' | 'month' | 'year', limit: number = 5) {
     const { start, end } = this.getDateRange(period);
     const rows = await this.saleItemRepository
       .createQueryBuilder('saleItem')
-      .innerJoin('saleItem.sale', 'sale')
-      .innerJoin('saleItem.product', 'product')
+      .innerJoin('saleItem.sale', 'sale', 'sale.deletedAt IS NULL')
+      // Удалённый позже товар остаётся в статистике уже совершённых продаж
+      .withDeleted()
+      .innerJoin('saleItem.product', 'product', 'saleItem.deletedAt IS NULL')
       .where('sale.createdAt BETWEEN :start AND :end', { start, end })
       .andWhere('sale.deletedAt IS NULL')
       .select('product.name', 'name')
       .addSelect('SUM(saleItem.quantity)', 'quantity')
       .addSelect('SUM(saleItem.totalPrice)', 'revenue')
       .groupBy('product.id')
+      .addGroupBy('product.name')
       .orderBy('quantity', 'DESC')
       .limit(limit)
       .getRawMany<{ name: string; quantity: string; revenue: string }>();
 
     return rows.map((r) => ({
       name: r.name,
-      quantity: parseInt(r.quantity, 10),
+      quantity: Number(parseFloat(r.quantity).toFixed(2)),
       revenue: Number(parseFloat(r.revenue).toFixed(2)),
     }));
   }

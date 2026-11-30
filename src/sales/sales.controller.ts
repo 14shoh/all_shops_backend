@@ -12,6 +12,7 @@ import {
 import { SalesService } from './sales.service';
 import { CreateSaleDto } from './dto/create-sale.dto';
 import { FindSalesDto } from './dto/find-sales.dto';
+import { ReturnSaleDto } from './dto/return-sale.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -40,17 +41,6 @@ export class SalesController {
     @Query() query: FindSalesDto,
     @CurrentUser() user: any,
   ) {
-    console.log('📥 Запрос продаж от пользователя:', {
-      userId: user.id,
-      username: user.username,
-      role: user.role,
-      shopId: user.shopId,
-      sellerId: user.role === UserRole.SELLER ? user.id : undefined,
-      scope: query.scope,
-      queryPage: query.page,
-      queryLimit: query.limit,
-    });
-    
     return this.salesService.findAll(
       query,
       user.role,
@@ -88,6 +78,7 @@ export class SalesController {
       sellerId,
       saleDate,
       user.role,
+      user.id,
       user.shopId,
     );
   }
@@ -114,6 +105,18 @@ export class SalesController {
       user.shopId,
       user.role === UserRole.SELLER ? user.id : undefined,
     );
+  }
+
+  /** Возврат части чека: какие позиции и сколько вернуть */
+  @Post(':id/return')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.SELLER, UserRole.SHOP_OWNER, UserRole.ADMIN)
+  returnItems(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReturnSaleDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.salesService.returnItems(id, dto, user.role, user.id, user.shopId);
   }
 
   @Delete(':id')

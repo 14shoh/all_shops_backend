@@ -1,4 +1,5 @@
-import { PartialType } from '@nestjs/mapped-types';
+﻿import { OmitType, PartialType } from '@nestjs/mapped-types';
 import { CreateProductDto } from './create-product.dto';
 
-export class UpdateProductDto extends PartialType(CreateProductDto) {}
+// Срок годности меняется через партии (приход, списание), а не правкой товара
+export class UpdateProductDto extends PartialType(OmitType(CreateProductDto, ['expiresAt'] as const)) {}

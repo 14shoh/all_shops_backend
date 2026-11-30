@@ -10,6 +10,8 @@ import { CreateShopDto } from './dto/create-shop.dto';
 import { UpdateShopDto } from './dto/update-shop.dto';
 import { ShopSettings } from '../shop-settings/entities/shop-settings.entity';
 import { LogsService } from '../logs/logs.service';
+import { Product } from '../products/entities/product.entity';
+import { User } from '../users/entities/user.entity';
 
 @Injectable()
 export class ShopsService {
@@ -41,6 +43,8 @@ export class ShopsService {
       enableWeight: createShopDto.type === 'grocery',
       enableBarcode: true,
       enableCategories: true,
+      // Сроки годности нужны аптекам и продуктовым; обувному или магазину одежды — нет
+      enableExpiry: createShopDto.type === 'grocery' || createShopDto.type === 'pharmacy',
     });
 
     await this.shopSettingsRepository.save(defaultSettings);
@@ -67,9 +71,10 @@ export class ShopsService {
   }
 
   async findOne(id: number): Promise<Shop> {
+    // Без relations: раньше каждый запрос магазина тянул все его товары (тысячи строк)
+    // и пользователей — в том числе при блокировке, обновлении и удалении.
     const shop = await this.shopRepository.findOne({
       where: { id },
-      relations: ['users', 'products', 'settings'],
     });
 
     if (!shop) {
@@ -82,7 +87,7 @@ export class ShopsService {
   async getShopPhone(id: number): Promise<{ phone: string | null }> {
     const shop = await this.shopRepository.findOne({
       where: { id },
-      select: ['id', 'phone'],
+      select: { id: true, phone: true },
     });
 
     if (!shop) {
@@ -95,7 +100,7 @@ export class ShopsService {
   async updateShopPhone(id: number, phone?: string): Promise<{ phone: string | null }> {
     const shop = await this.shopRepository.findOne({
       where: { id },
-      select: ['id', 'phone'],
+      select: { id: true, phone: true },
     });
 
     if (!shop) {
@@ -162,30 +167,38 @@ export class ShopsService {
   async getShopStatistics(id: number) {
     const shop = await this.shopRepository.findOne({
       where: { id },
-      relations: ['products', 'users'],
+      select: { id: true, name: true },
     });
 
     if (!shop) {
       throw new NotFoundException(`Магазин с ID ${id} не найден`);
     }
 
-    const totalProducts = shop.products.length;
-    const totalQuantity = shop.products.reduce(
-      (sum, product) => sum + product.quantity,
-      0,
-    );
-    const totalValue = shop.products.reduce(
-      (sum, product) => sum + product.purchasePrice * product.quantity,
-      0,
-    );
-    const totalUsers = shop.users.length;
+    // Агрегаты считает база: раньше сюда загружались все товары и пользователи магазина
+    const [productAgg, totalUsers] = await Promise.all([
+      this.shopRepository.manager
+        .createQueryBuilder(Product, 'product')
+        .select('COUNT(product.id)', 'totalProducts')
+        .addSelect('COALESCE(SUM(product.quantity), 0)', 'totalQuantity')
+        .addSelect(
+          'COALESCE(SUM(product.quantity * product.purchasePrice), 0)',
+          'totalValue',
+        )
+        .where('product.shopId = :id', { id })
+        .getRawOne<{
+          totalProducts: string;
+          totalQuantity: string;
+          totalValue: string;
+        }>(),
+      this.shopRepository.manager.count(User, { where: { shopId: id } }),
+    ]);
 
     return {
       shopId: id,
       shopName: shop.name,
-      totalProducts,
-      totalQuantity,
-      totalValue: Number(totalValue.toFixed(2)),
+      totalProducts: parseInt(productAgg?.totalProducts ?? '0', 10),
+      totalQuantity: Number(productAgg?.totalQuantity ?? 0),
+      totalValue: Number(Number(productAgg?.totalValue ?? 0).toFixed(2)),
       totalUsers,
     };
   }

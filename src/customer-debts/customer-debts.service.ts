@@ -14,6 +14,8 @@ import { CustomerDebt } from './entities/customer-debt.entity';
 import { CreateCustomerDebtDto } from './dto/create-customer-debt.dto';
 import { UpdateCustomerDebtDto } from './dto/update-customer-debt.dto';
 import { UserRole } from '../users/entities/user.entity';
+import { DebtPayment, DebtType, toPaymentView } from '../debt-payments/debt-payment.entity';
+import { round2 } from '../common/utils/shop-access';
 
 @Injectable()
 export class CustomerDebtsService {
@@ -31,7 +33,7 @@ export class CustomerDebtsService {
   ): Promise<CustomerDebt> {
     try {
       // Проверка прав доступа
-      if (userRole === UserRole.SELLER && userShopId !== createCustomerDebtDto.shopId) {
+      if (userRole !== UserRole.ADMIN && userShopId !== createCustomerDebtDto.shopId) {
         throw new ForbiddenException('Нет доступа к добавлению долгов для этого магазина');
       }
 
@@ -50,13 +52,6 @@ export class CustomerDebtsService {
         throw new ConflictException('Клиент с таким именем уже существует');
       }
 
-      console.log('📝 Создание долга клиента:', {
-        customerName: createCustomerDebtDto.customerName,
-        amount: createCustomerDebtDto.amount,
-        shopId: createCustomerDebtDto.shopId,
-        userId,
-      });
-
     const amount = Number(createCustomerDebtDto.amount);
     const paidAmount = 0;
     const remainingAmount = amount;
@@ -70,13 +65,6 @@ export class CustomerDebtsService {
     });
 
       const saved = await this.customerDebtRepository.save(customerDebt);
-      console.log('✅ Долг клиента сохранен:', {
-        id: saved.id,
-        customerName: saved.customerName,
-        amount: saved.amount,
-        shopId: saved.shopId,
-        userId: saved.userId,
-      });
       
       // Инвалидируем кеш
       await this.cacheManager.del(`customer_debts_shop_${createCustomerDebtDto.shopId}`);
@@ -95,7 +83,7 @@ export class CustomerDebtsService {
     userShopId?: number,
   ): Promise<CustomerDebt[]> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к долгам этого магазина');
     }
 
@@ -108,7 +96,7 @@ export class CustomerDebtsService {
 
     const debts = await this.customerDebtRepository.find({
       where: { shopId },
-      relations: ['user', 'shop'],
+      relations: { user: true, shop: true },
       order: { debtDate: 'DESC', createdAt: 'DESC' },
     });
 
@@ -139,7 +127,7 @@ export class CustomerDebtsService {
   ): Promise<CustomerDebt> {
     const customerDebt = await this.customerDebtRepository.findOne({
       where: { id },
-      relations: ['user', 'shop'],
+      relations: { user: true, shop: true },
     });
 
     if (!customerDebt) {
@@ -147,7 +135,7 @@ export class CustomerDebtsService {
     }
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && customerDebt.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && customerDebt.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к этому долгу');
     }
 
@@ -163,7 +151,7 @@ export class CustomerDebtsService {
     const customerDebt = await this.findOne(id, userRole, userShopId);
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && customerDebt.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && customerDebt.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к редактированию этого долга');
     }
 
@@ -181,39 +169,73 @@ export class CustomerDebtsService {
     return updated;
   }
 
+  /**
+   * Платёж по долгу: строка долга блокируется, остаток пересчитывается
+   * и платёж записывается в историю — всё в одной транзакции.
+   */
   async addPayment(
     id: number,
     amount: number,
     userRole: UserRole,
     userShopId?: number,
+    userId?: number,
+    note?: string,
   ): Promise<CustomerDebt> {
-    const customerDebt = await this.findOne(id, userRole, userShopId);
+    const updated = await this.customerDebtRepository.manager.transaction(async (manager) => {
+      const customerDebt = await manager
+        .getRepository(CustomerDebt)
+        .createQueryBuilder('d')
+        .setLock('pessimistic_write')
+        .where('d.id = :id', { id })
+        .getOne();
 
-    // Проверка прав доступа
-    if (userRole === UserRole.SELLER && customerDebt.shopId !== userShopId) {
-      throw new ForbiddenException('Нет доступа к добавлению платежа для этого долга');
-    }
+      if (!customerDebt) {
+        throw new NotFoundException(`Долг клиента с ID ${id} не найден`);
+      }
+      if (userRole !== UserRole.ADMIN && customerDebt.shopId !== userShopId) {
+        throw new ForbiddenException('Нет доступа к добавлению платежа для этого долга');
+      }
 
-    const totalAmount = Number(customerDebt.amount);
-    const currentPaidAmount = Number(customerDebt.paidAmount || 0);
-    const paymentAmount = Number(amount);
-    const newPaidAmount = currentPaidAmount + paymentAmount;
+      const totalAmount = Number(customerDebt.amount);
+      const newPaidAmount = round2(Number(customerDebt.paidAmount || 0) + Number(amount));
 
-    if (newPaidAmount > totalAmount) {
-      throw new BadRequestException('Сумма платежа не может превышать общий долг');
-    }
+      if (newPaidAmount > totalAmount + 0.001) {
+        throw new BadRequestException('Сумма платежа не может превышать общий долг');
+      }
 
-    // Обновляем оплаченную сумму и остаток
-    customerDebt.paidAmount = newPaidAmount;
-    customerDebt.remainingAmount = totalAmount - newPaidAmount;
+      customerDebt.paidAmount = newPaidAmount;
+      customerDebt.remainingAmount = round2(totalAmount - newPaidAmount);
+      const saved = await manager.save(customerDebt);
 
-    const updated = await this.customerDebtRepository.save(customerDebt);
+      await manager.save(
+        manager.create(DebtPayment, {
+          debtType: DebtType.CUSTOMER,
+          debtId: customerDebt.id,
+          shopId: customerDebt.shopId,
+          amount: round2(Number(amount)),
+          remainingAfter: customerDebt.remainingAmount,
+          note: note?.trim() || null,
+          userId: userId ?? null,
+        }),
+      );
+      return saved;
+    });
 
-    // Инвалидируем кеш
-    await this.cacheManager.del(`customer_debts_shop_${customerDebt.shopId}`);
-    await this.cacheManager.del(`customer_debts_total_shop_${customerDebt.shopId}`);
+    await this.cacheManager.del(`customer_debts_shop_${updated.shopId}`);
+    await this.cacheManager.del(`customer_debts_total_shop_${updated.shopId}`);
 
     return updated;
+  }
+
+  /** История платежей по долгу, новые сверху. */
+  async getPayments(id: number, userRole: UserRole, userShopId?: number) {
+    await this.findOne(id, userRole, userShopId);
+    const payments = await this.customerDebtRepository.manager.find(DebtPayment, {
+      where: { debtType: DebtType.CUSTOMER, debtId: id },
+      relations: { user: true },
+      order: { createdAt: 'DESC', id: 'DESC' },
+    });
+    return payments.map(toPaymentView);
   }
 
   async remove(
@@ -224,7 +246,7 @@ export class CustomerDebtsService {
     const customerDebt = await this.findOne(id, userRole, userShopId);
 
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && customerDebt.shopId !== userShopId) {
+    if (userRole !== UserRole.ADMIN && customerDebt.shopId !== userShopId) {
       throw new ForbiddenException('Нет доступа к удалению этого долга');
     }
 
@@ -241,7 +263,7 @@ export class CustomerDebtsService {
     userShopId?: number,
   ): Promise<number> {
     // Проверка прав доступа
-    if (userRole === UserRole.SELLER && userShopId !== shopId) {
+    if (userRole !== UserRole.ADMIN && userShopId !== shopId) {
       throw new ForbiddenException('Нет доступа к долгам этого магазина');
     }
 
@@ -252,24 +274,16 @@ export class CustomerDebtsService {
       return cached;
     }
 
-    const debts = await this.customerDebtRepository.find({
-      where: { shopId },
-    });
-
-    // Считаем только неоплаченные долги (remainingAmount > 0)
-    const total = debts.reduce((sum, debt) => {
-      let remaining: number;
-      if (debt.remainingAmount !== undefined && debt.remainingAmount !== null) {
-        remaining = Number(debt.remainingAmount);
-      } else {
-        // Для старых записей без remainingAmount вычисляем его
-        const totalAmount = Number(debt.amount);
-        const paid = Number(debt.paidAmount || 0);
-        remaining = totalAmount - paid;
-      }
-      // Учитываем только неоплаченные долги
-      return remaining > 0 ? sum + remaining : sum;
-    }, 0);
+    // Считаем только неоплаченные долги (остаток > 0) одним агрегатным запросом
+    const row = await this.customerDebtRepository
+      .createQueryBuilder('d')
+      .select(
+        'COALESCE(SUM(GREATEST(COALESCE(d.remainingAmount, d.amount - COALESCE(d.paidAmount, 0)), 0)), 0)',
+        'total',
+      )
+      .where('d.shopId = :shopId', { shopId })
+      .getRawOne<{ total: string }>();
+    const total = Number(Number(row?.total ?? 0).toFixed(2));
 
     // Кешируем на 60 секунд
     await this.cacheManager.set(cacheKey, total, 60000);

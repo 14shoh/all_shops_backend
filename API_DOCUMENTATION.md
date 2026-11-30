@@ -383,3 +383,66 @@ Authorization: Bearer <token>
   "error": "Bad Request"
 }
 ```
+
+---
+
+## Новые запросы (второе обновление)
+
+### POST /auth/refresh
+Продление сессии по ещё действующему токену. Ответ как у `/auth/login`. Заблокированный пользователь получит 401. Лимит: 30 запросов в минуту.
+
+`POST /auth/login` ограничен: 10 попыток в минуту с одного адреса (`LOGIN_RATE_LIMIT`), дальше — 429.
+
+### POST /sales/:id/return
+Возврат части чека. Роли: продавец (только свой чек), владелец, администратор.
+```json
+{ "items": [{ "saleItemId": 12, "quantity": 1.5 }], "reason": "брак" }
+```
+Ответ: `{ "sale": {...} | null, "returnedAmount": 150, "fullyReturned": false }`. При полном возврате чек помечается удалённым, товар возвращается на склад.
+
+### POST /products/:id/receive
+Приход товара.
+```json
+{ "quantity": 10, "purchasePrice": 60, "supplierName": "ООО Поставщик", "paidNow": 100 }
+```
+`purchasePrice`, `supplierName`, `paidNow` — необязательные. Если указан поставщик и оплачено меньше суммы прихода, создаётся долг фирме. Ответ: `{ "product": {...}, "cost": 600, "supplierDebt": { "id", "supplierName", "remainingAmount" } | null }`.
+
+### GET /customer-debts/:id/payments, GET /supplier-debts/:id/payments
+История платежей, новые сверху: `[{ "id", "amount", "remainingAfter", "note", "createdAt", "user": { "id", "username", "fullName" } }]`.
+
+`POST /customer-debts/:id/payment` и `POST /supplier-debts/:id/payment` принимают необязательное поле `note` (до 255 символов); сумма должна быть больше нуля.
+
+### Доступ к настройкам магазина
+`GET /shop-settings/:shopId`, `PATCH /shop-settings/:shopId` и `GET /shop-settings/:shopId/payment-account` теперь доступны только для своего магазина (администратору — для любого).
+---
+
+## Аптеки и сроки годности (третье обновление)
+
+Тип магазина `pharmacy`. Настройки магазина: `enableExpiry` (учёт сроков; при создании включается для `grocery` и `pharmacy`) и `expiryWarnDays` (1–365, по умолчанию 30) — меняются через `PATCH /shop-settings/:shopId`.
+
+### POST /products — поле `expiresAt`
+Необязательное `"expiresAt": "2027-05-31"`. Остаток товара заводится партией с этим сроком.
+
+### POST /products/:id/receive — поле `expiresAt`
+Приход с датой создаёт новую партию; старые партии не меняются.
+
+### GET /products — поле `nearestExpiresAt`
+У каждого товара — ближайший срок среди партий с остатком или `null`.
+
+### GET /products/expiring?days=30
+Просроченные партии и те, что истекают в ближайшие `days` дней (по умолчанию — `expiryWarnDays` магазина). Администратор может передать `shopId`.
+```json
+{ "enabled": true, "warnDays": 30, "horizon": 30, "expiredCount": 1, "soonCount": 2, "expiredValue": 110,
+  "items": [{ "batchId": 7, "productId": 3, "name": "Ношпа 40 мг", "quantity": 5, "expiresAt": "2026-11-14",
+              "daysLeft": -3, "status": "expired", "value": 110, "barcode": "...", "size": null, "weight": null }] }
+```
+`status`: `expired` (daysLeft < 0), `today` (0), `soon`. Для магазинов без учёта сроков — `enabled: false` и пустой список.
+
+### GET /products/:id/batches
+Партии товара с остатком, от ближайшего срока: `{ productId, name, quantity, withoutBatch, batches: [{ id, quantity, initialQuantity, expiresAt, daysLeft, receivedAt }] }`. `withoutBatch` — часть остатка без партии (товар, заведённый до учёта сроков).
+
+### POST /products/batches/:batchId/write-off
+Списание партии: `{ "quantity": 2, "reason": "просрочено" }`, без `quantity` — вся партия. Уменьшает остаток партии и товара, пишет в журнал (`product_write_off`). Ответ: `{ productId, quantity, writtenOff }`.
+
+### Как продажа списывает партии
+`POST /sales` для каждой позиции берёт сначала годные партии с ближайшим сроком (FEFO), затем остаток без партии, просроченные — в последнюю очередь. Возврат (`POST /sales/:id/return`) и удаление чека возвращают товар в те же партии. Ручная правка остатка и завершение инвентаризации приводят партии к новому остатку.

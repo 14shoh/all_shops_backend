@@ -11,7 +11,7 @@ const AppDataSource = new DataSource({
   username: process.env.DB_USERNAME || 'root',
   password: process.env.DB_PASSWORD || '',
   database: process.env.DB_DATABASE || 'all_shops',
-  entities: [path.join(__dirname, 'src', '**', '*.entity.ts')],
+  entities: [], // Не загружаем entities — для миграций они не нужны, избегаем TS-ошибок при загрузке
   migrations: [path.join(__dirname, 'src', 'migrations', '*.ts')],
   synchronize: false,
   logging: true,

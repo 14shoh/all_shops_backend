@@ -15,7 +15,8 @@ export class User extends BaseEntity {
   @Column({ unique: true })
   username: string;
 
-  @Column()
+  // select: false — хеш пароля не попадает в ответы API через связи (seller, user и т.д.)
+  @Column({ select: false })
   password: string;
 
   @Column({

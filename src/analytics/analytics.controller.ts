@@ -7,7 +7,8 @@ import {
   ForbiddenException,
   UseInterceptors,
 } from '@nestjs/common';
-import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
+import { CacheTTL } from '@nestjs/cache-manager';
+import { ShopCacheInterceptor } from '../common/interceptors/shop-cache.interceptor';
 import { AnalyticsService } from './analytics.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -21,7 +22,7 @@ export class AnalyticsController {
   constructor(private readonly analyticsService: AnalyticsService) {}
 
   @Get('financial')
-  @UseInterceptors(CacheInterceptor)
+  @UseInterceptors(ShopCacheInterceptor)
   @CacheTTL(30_000)
   @UseGuards(RolesGuard)
   @Roles(UserRole.SHOP_OWNER, UserRole.ADMIN)
@@ -44,7 +45,7 @@ export class AnalyticsController {
   }
 
   @Get('top-products')
-  @UseInterceptors(CacheInterceptor)
+  @UseInterceptors(ShopCacheInterceptor)
   @CacheTTL(30_000)
   @UseGuards(RolesGuard)
   @Roles(UserRole.SHOP_OWNER, UserRole.ADMIN)
@@ -68,7 +69,7 @@ export class AnalyticsController {
   }
 
   @Get('unsold-products')
-  @UseInterceptors(CacheInterceptor)
+  @UseInterceptors(ShopCacheInterceptor)
   @CacheTTL(60_000)
   @UseGuards(RolesGuard)
   @Roles(UserRole.SHOP_OWNER, UserRole.ADMIN)
@@ -92,7 +93,7 @@ export class AnalyticsController {
   }
 
   @Get('sales')
-  @UseInterceptors(CacheInterceptor)
+  @UseInterceptors(ShopCacheInterceptor)
   @CacheTTL(30_000)
   @UseGuards(RolesGuard)
   @Roles(UserRole.SHOP_OWNER, UserRole.ADMIN)
@@ -115,7 +116,7 @@ export class AnalyticsController {
 
   // ─── Admin panel: global analytics (admin_of_app only) ───────────────────
   @Get('admin/sales')
-  @UseInterceptors(CacheInterceptor)
+  @UseInterceptors(ShopCacheInterceptor)
   @CacheTTL(30_000)
   @UseGuards(RolesGuard)
   @Roles(UserRole.ADMIN)
@@ -124,7 +125,7 @@ export class AnalyticsController {
   }
 
   @Get('admin/shops')
-  @UseInterceptors(CacheInterceptor)
+  @UseInterceptors(ShopCacheInterceptor)
   @CacheTTL(30_000)
   @UseGuards(RolesGuard)
   @Roles(UserRole.ADMIN)
@@ -133,7 +134,7 @@ export class AnalyticsController {
   }
 
   @Get('admin/top-products')
-  @UseInterceptors(CacheInterceptor)
+  @UseInterceptors(ShopCacheInterceptor)
   @CacheTTL(30_000)
   @UseGuards(RolesGuard)
   @Roles(UserRole.ADMIN)

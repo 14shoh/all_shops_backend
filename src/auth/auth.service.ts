@@ -22,9 +22,11 @@ export class AuthService {
   ) {}
 
   async validateUser(username: string, password: string): Promise<any> {
-    const user = await this.userRepository.findOne({
-      where: { username },
-    });
+    const user = await this.userRepository
+      .createQueryBuilder('user')
+      .addSelect('user.password')
+      .where('user.username = :username', { username })
+      .getOne();
 
     if (!user) {
       throw new UnauthorizedException('Неверный логин или пароль');
@@ -49,6 +51,20 @@ export class AuthService {
 
     this.logsService.log(user.id, 'login', 'Вход в систему', ip).catch(() => {});
 
+    return this.issueToken(user);
+  }
+
+  async refresh(userId: number) {
+    const user = await this.userRepository.findOne({
+      where: { id: userId, isActive: true },
+    });
+    if (!user) {
+      throw new UnauthorizedException('Пользователь не найден или заблокирован');
+    }
+    return this.issueToken(user);
+  }
+
+  private issueToken(user: Pick<User, 'id' | 'username' | 'role' | 'fullName' | 'shopId'>) {
     const payload = {
       username: user.username,
       sub: user.id,
